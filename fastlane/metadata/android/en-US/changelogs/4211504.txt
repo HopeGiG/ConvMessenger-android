@@ -1,0 +1,6 @@
+* Added account indicator
+* Group chats are now marked with an additional icon
+* Saved messages now have a brighter background color
+* Added nickname in reply in Multi-User Chats(MUC)
+* Contact status is now displayed separately
+* Updated Russian and Ukrainian localizations

@@ -1,0 +1,3 @@
+* Implementation of OTR chats
+* Rebranding from Conversation Clasic to another.im
+* UI improvements and bug fixes

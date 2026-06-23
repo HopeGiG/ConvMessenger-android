@@ -1,0 +1,7 @@
+* Material 3 UI with Dynamic Colors
+* OLED theme
+* Local database encryption
+* Scheduled messages and local message deletion
+* OMEMO enabled by default
+* Calendar view, fullscreen avatars, swipe-to-reply in both directions
+* Crash and stability fixes

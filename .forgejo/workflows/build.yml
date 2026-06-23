@@ -1,0 +1,161 @@
+name: Build and Pre-Release another.im for Android
+on:
+  push:
+    tags: ["*"]
+
+jobs:
+  build-and-release:
+    runs-on: builder
+    container:
+      image: thyrlian/android-sdk:10.0
+
+    steps:
+      - name: Checkout code
+        run: |
+          apt-get update && apt-get install -y git curl
+          git clone ${{ github.server_url }}/${{ github.repository }}.git .
+          git checkout ${{ github.sha }}
+          git config --global user.name "Forgejo Actions"
+          git config --global user.email "actions@forgejo.local"
+
+      - name: Setup build environment
+        run: |
+          yes | sdkmanager --licenses || true
+          chmod +x gradlew
+
+      - name: Setup keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release_keystore.keystore
+          if [ ! -f release_keystore.keystore ]; then
+            echo "Failed to create keystore"
+            exit 1
+          fi
+
+      - name: Build release APKs
+        run: |
+          ./gradlew assembleConversationsFree
+          if [ ! -d "build/outputs/apk/conversationsFree/release/" ]; then
+            echo "Build failed - no APK output directory"
+            exit 1
+          fi
+
+      - name: Download UberSigner and sign APKs
+        run: |
+          wget -q https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
+          mkdir -p release-assets
+
+          java -jar uber-apk-signer-1.3.0.jar \
+            --apks build/outputs/apk/conversationsFree/release/ \
+            --ks release_keystore.keystore \
+            --ksKeyPass "${{ secrets.KEY_PASSWORD }}" \
+            --ksAlias "${{ secrets.KEY_ALIAS }}" \
+            --ksPass "${{ secrets.KEYSTORE_PASSWORD }}" \
+            --out release-assets/ \
+            --debug
+
+      - name: Generate metadata
+        run: |
+          # Generate build info
+          cat > release-assets/build-info.json << EOF
+          {
+            "tag": "${{ github.ref_name }}",
+            "commit": "${{ github.sha }}",
+            "build_date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "build_number": "${{ github.run_number }}",
+            "repository": "${{ github.repository }}",
+            "actor": "${{ github.actor }}"
+          }
+          EOF
+
+          # Generate checksums
+          cd release-assets
+          find . -name "*.apk" -type f -exec sha256sum {} \; > SHA256SUMS
+          cd ..
+
+      - name: Create release
+        run: |
+          # Create simple release body
+          RELEASE_BODY="# ${{ github.repository }} ${{ github.ref_name }}
+
+          ## Android Release
+
+          **Build Info:**
+          - Commit: ${{ github.sha }}
+          - Build Date: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          - Build Number: ${{ github.run_number }}
+
+          ## Files
+          - *.apk - Signed Android application packages
+          - build-info.json - Build metadata
+          - SHA256SUMS - File checksums for verification"
+
+          # Create JSON payload manually (escape quotes and newlines)
+          ESCAPED_BODY=$(echo "$RELEASE_BODY" | sed 's/"/\\"/g' | sed ':a;N;$!ba;s/\n/\\n/g')
+
+          cat > release_payload.json << EOF
+          {
+            "tag_name": "${{ github.ref_name }}",
+            "name": "another.im ${{ github.ref_name }}",
+            "body": "$ESCAPED_BODY",
+            "draft": false,
+            "prerelease": true
+          }
+          EOF
+
+          # Create release via API
+          RELEASE_RESPONSE=$(curl -s -X POST \
+            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases" \
+            -H "Authorization: token ${{ secrets.FJ_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -H "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" \
+            -d @release_payload.json)
+
+          # Extract release ID
+          RELEASE_ID=$(echo "$RELEASE_RESPONSE" | grep -o '"id":[0-9]*' | head -1 | cut -d':' -f2)
+          if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "" ]; then
+            echo "Failed to create release:"
+            echo "$RELEASE_RESPONSE"
+            exit 1
+          fi
+
+          echo "Created release with ID: $RELEASE_ID"
+          echo "RELEASE_ID=$RELEASE_ID" >> $GITHUB_ENV
+
+      - name: Upload release assets
+        run: |
+          # Upload all APK files
+          for apk in release-assets/*.apk; do
+            if [ -f "$apk" ]; then
+              filename=$(basename "$apk")
+              echo "Uploading $filename..."
+              
+              curl -X POST \
+                "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases/${{ env.RELEASE_ID }}/assets?name=$filename" \
+                -H "Authorization: token ${{ secrets.FJ_TOKEN }}" \
+                -H "Content-Type: application/octet-stream" \
+                -H "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" \
+                --data-binary "@$apk"
+            fi
+          done
+
+          # Upload metadata files
+          for file in release-assets/build-info.json release-assets/SHA256SUMS; do
+            if [ -f "$file" ]; then
+              filename=$(basename "$file")
+              echo "Uploading $filename..."
+              
+              curl -X POST \
+                "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases/${{ env.RELEASE_ID }}/assets?name=$filename" \
+                -H "Authorization: token ${{ secrets.FJ_TOKEN }}" \
+                -H "Content-Type: application/octet-stream" \
+                -H "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" \
+                --data-binary "@$file"
+            fi
+          done
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f release_keystore.keystore
+          rm -f uber-apk-signer-1.3.0.jar
+          rm -f release_payload.json

@@ -1,0 +1,2 @@
+* Fixed message input focus loss
+* Addressed potential crashes caused by NullPointerException

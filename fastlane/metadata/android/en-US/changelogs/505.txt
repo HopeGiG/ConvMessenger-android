@@ -1,0 +1,2 @@
+* Updated store screenshots
+* Minor metadata fixes
